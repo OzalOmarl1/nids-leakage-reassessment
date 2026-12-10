@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.cff text eol=lf
+*.txt text eol=lf
+*.csv text eol=lf
+*.patch text eol=lf
+*.png binary
+
+# Keep GitHub Linguist language statistics focused on repository code
+evidence/*.csv linguist-generated=true
+patches/*.patch linguist-vendored=true
+sample_data/* linguist-vendored=true
