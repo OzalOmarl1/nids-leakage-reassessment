@@ -1,14 +1,58 @@
-* text=auto eol=lf
-*.py text eol=lf
-*.sh text eol=lf
-*.md text eol=lf
-*.cff text eol=lf
-*.txt text eol=lf
-*.csv text eol=lf
-*.patch text eol=lf
-*.png binary
+# Virtual environments & caches
+.venv/
+.venv-*/
+.uv-cache/
+.cache/
+.tmp/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+.eggs/
+.coverage
+htmlcov/
 
-# Keep GitHub Linguist language statistics focused on repository code
-evidence/*.csv linguist-generated=true
-patches/*.patch linguist-vendored=true
-sample_data/* linguist-vendored=true
+# Raw & processed datasets (>25 MB; download from UQ per sample_data/README.md)
+data/
+*.csv.gz
+*.parquet
+*.pcap
+*.pcapng
+
+# Large run artifacts, checkpoints, score arrays & logs
+results/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+*.log
+
+# Upstream cloned repositories (clone locally at pinned commits; NEVER commit unlicensed NEGSC)
+repos/
+scripts/negsc_run.py
+
+# Manuscript files (excluded from code repository)
+*.tex
+*.pdf
+*.bib
+*.aux
+*.bbl
+*.blg
+*.out
+*.synctex.gz
+
+# Secrets, local env overrides & OS metadata
+.env
+.env.*
+*.key
+*.pem
+.DS_Store
+Thumbs.db
