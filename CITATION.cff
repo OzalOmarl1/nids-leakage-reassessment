@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software or its evidence records, please cite it as below."
+title: "Where do the scores come from? A factor-wise re-evaluation of released graph-based network intrusion detectors"
+type: software
+authors:
+  - family-names: "OMARLI"
+    given-names: "Ozal"
+    affiliation: "Ostim Technical University, Ankara, Türkiye"
+    orcid: "https://orcid.org/0009-0009-4351-6481"
+  - family-names: "YONCACI"
+    given-names: "Ilker"
+    affiliation: "Ostim Technical University, Ankara, Türkiye"
+    orcid: "https://orcid.org/0009-0005-4263-9632"
+repository-code: "https://github.com/OzalOmarl1/nids-leakage-reassessment"
+license: Apache-2.0
+keywords:
+  - network intrusion detection
+  - graph neural networks
+  - NetFlow
+  - data leakage
+  - evaluation methodology
+  - reproducibility

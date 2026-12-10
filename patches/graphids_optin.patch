@@ -1,0 +1,170 @@
+﻿diff --git a/main.py b/main.py
+index df456de..41ad9c5 100644
+--- a/main.py
++++ b/main.py
+@@ -178,6 +178,8 @@ def main(run):
+         torch.cuda.reset_peak_memory_stats()
+     cpu_count = os.cpu_count()
+     recommended_workers = min(cpu_count, 6) if cpu_count is not None else 0
++    # [audit patch, result-neutral engineering change] cap workers via env to bound RAM/commit on 32 GB host
++    recommended_workers = int(os.environ.get("GRAPHIDS_NUM_WORKERS", recommended_workers))
+     if start_epoch >= config.num_epochs or config.test:
+         print("Model already trained")
+         test_loader = LinkNeighborLoader(
+@@ -189,7 +191,7 @@ def main(run):
+             shuffle=shuffle,
+             num_workers=recommended_workers,
+             pin_memory=True,
+-            persistent_workers=True,
++            persistent_workers=recommended_workers > 0,
+             drop_last=False,
+         )
+     else:
+@@ -202,7 +204,7 @@ def main(run):
+             shuffle=shuffle,
+             num_workers=recommended_workers,
+             pin_memory=True,
+-            persistent_workers=True,
++            persistent_workers=recommended_workers > 0,
+             drop_last=True,
+         )
+         val_loader = LinkNeighborLoader(
+@@ -214,7 +216,7 @@ def main(run):
+             shuffle=shuffle,
+             num_workers=recommended_workers,
+             pin_memory=True,
+-            persistent_workers=True,
++            persistent_workers=recommended_workers > 0,
+             drop_last=True,
+         )
+         test_loader = LinkNeighborLoader(
+@@ -226,7 +228,7 @@ def main(run):
+             shuffle=shuffle,
+             num_workers=recommended_workers,
+             pin_memory=True,
+-            persistent_workers=True,
++            persistent_workers=recommended_workers > 0,
+             drop_last=False,
+         )
+         print("Starting training...")
+@@ -273,6 +275,16 @@ def main(run):
+             recall=recall,
+         )
+     test_pred = (errors > threshold).int()
++    # [audit patch, 2026-12-04] Persist per-flow test scores next to an explicitly given --checkpoint
++    # (<ckpt>.scores.npz) for secondary metrics (TPR@FPR=1%, prevalence). Metrics/training untouched.
++    # Disabled with GRAPHIDS_SAVE_SCORES=0; never active without --checkpoint (upstream default unchanged).
++    if config.checkpoint is not None and os.environ.get("GRAPHIDS_SAVE_SCORES", "1") != "0":
++        np.savez_compressed(
++            os.path.splitext(config.checkpoint)[0] + ".scores.npz",
++            errors=errors.detach().cpu().numpy().astype(np.float32),
++            labels=test_labels.detach().cpu().numpy().astype(np.int8),
++            threshold=np.float64(float(threshold)),
++        )
+     print(f"Test macro F1-score: {test_f1:.4f}")
+     print(f"Test PR-AUC/AP: {test_pr_auc:.4f}")
+     print(f"Test prediction time: {prediction_time:.4f} seconds")
+diff --git a/utils/dataloaders.py b/utils/dataloaders.py
+index 93fca39..483a9fc 100644
+--- a/utils/dataloaders.py
++++ b/utils/dataloaders.py
+@@ -58,7 +58,7 @@ class SequentialDataset(TorchDataset):
+ 
+ 
+ class NetFlowDataset:
+-    VALID_SPLIT_MODES = {"stratified", "temporal", "temporal_shift_aware"}
++    VALID_SPLIT_MODES = {"stratified", "temporal", "temporal_shift_aware", "within_day"}
+     VALID_DISTRIBUTION_SEGMENTS = {"pre_shift", "post_shift"}
+     TIMESTAMP_COL = "FLOW_START_MILLISECONDS"
+ 
+@@ -252,7 +252,30 @@ class NetFlowDataset:
+             return self._split_by_day_ids(df, day_split)
+         return self._split_by_fraction(df)
+ 
++    def _split_within_day(self, df):
++        # [audit patch P3b] each UTC capture day is split chronologically with the same
++        # fractions as `temporal`, then the per-day parts are pooled (leakage axis without
++        # forcing unseen attack classes into test).
++        self._ensure_timestamped(df)
++        day = pd.to_datetime(df[self.TIMESTAMP_COL], unit="ms").dt.floor("D")
++        parts = {"train": [], "val": [], "test": []}
++        for _, g in df.groupby(day.to_numpy()):
++            g = g.sort_values(by=self.TIMESTAMP_COL).reset_index(drop=True)
++            n = len(g)
++            tr_end, va_end = int(n * 0.8), int(n * 0.9)
++            parts["train"].append(g.iloc[:tr_end])
++            parts["val"].append(g.iloc[tr_end:va_end])
++            parts["test"].append(g.iloc[va_end:])
++        splits = {
++            k: pd.concat(v, ignore_index=True).sort_values(by=self.TIMESTAMP_COL).copy()
++            for k, v in parts.items()
++        }
++        self._validate_splits(splits)
++        return splits["train"], splits["val"], splits["test"]
++
+     def _split_dataframe(self, df):
++        if self.split_mode == "within_day":
++            return self._split_within_day(df)
+         if self.split_mode == "stratified":
+             return self._split_stratified(df)
+         if self.split_mode == "temporal":
+diff --git a/utils/parser.py b/utils/parser.py
+index 4e1adcd..964e939 100644
+--- a/utils/parser.py
++++ b/utils/parser.py
+@@ -108,7 +108,7 @@ class Parser(argparse.ArgumentParser):
+             "--split_mode",
+             type=str,
+             default="stratified",
+-            choices=["stratified", "temporal", "temporal_shift_aware"],
++            choices=["stratified", "temporal", "temporal_shift_aware", "within_day"],
+             help="Dataset split protocol to use",
+         )
+         self.add_argument(
+diff --git a/utils/trainers.py b/utils/trainers.py
+index f95fc67..741478e 100644
+--- a/utils/trainers.py
++++ b/utils/trainers.py
+@@ -1,5 +1,7 @@
++import os
+ import time
+ 
++import numpy as np
+ import torch
+ import torch.nn as nn
+ from sklearn.metrics import average_precision_score, f1_score
+@@ -74,11 +76,20 @@ def train(
+             model, val_loader, ae_batch_size, window_size, device
+         )
+         val_pr_auc = average_precision_score(val_labels.cpu(), val_errors.cpu())
+-        # Choose the operating threshold on the labeled validation split.
+-        threshold = find_threshold(val_errors, val_labels, method="validation_f1")
++        if os.environ.get("GRAPHIDS_LABELFREE") == "1":
++            # [audit patch P5] no attack labels before test: model selection = lowest mean
++            # error on BENIGN validation flows; threshold = 99th percentile of benign val errors
++            # (target 1% benign FPR). val_pr_auc is only logged, never used for decisions.
++            benign_err = val_errors[val_labels == 0].float().cpu().numpy()
++            score = -float(benign_err.mean())
++            threshold = float(np.quantile(benign_err, 0.99))
++        else:
++            score = val_pr_auc
++            # Choose the operating threshold on the labeled validation split.
++            threshold = find_threshold(val_errors, val_labels, method="validation_f1")
+ 
+         # Keep saving the model if it produces the same or better validation PR-AUC
+-        if val_pr_auc >= best_pr_auc:
++        if score >= best_pr_auc:
+             model.save_checkpoint(
+                 checkpoint,
+                 optimizer=optimizer,
+@@ -87,8 +98,8 @@ def train(
+             )
+ 
+         # Stop training if the validation PR-AUC does not improve for a number of epochs
+-        if val_pr_auc > best_pr_auc:
+-            best_pr_auc = val_pr_auc
++        if score > best_pr_auc:
++            best_pr_auc = score
+             cnt_wait = 0
+         else:
+             cnt_wait += 1

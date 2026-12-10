@@ -1,0 +1,17 @@
+# Core scientific & tabular baseline stack (tested on Python 3.11/3.12)
+numpy>=1.26,<2.3
+pandas>=2.2
+scikit-learn==1.9.1
+xgboost==3.4.1
+scipy>=1.13
+networkx>=3.2
+tqdm>=4.66
+
+# Target T1 (GraphIDS) — install PyTorch 2.8.0+cu128 & PyTorch Geometric 2.7.0 per upstream pyproject.toml
+# torch==2.8.0
+# torch-geometric==2.7.0
+
+# Target T2 (NEGSC) — install in a SEPARATE environment:
+# torch==2.2.2+cu121
+# dgl==2.2.1+cu121  (from anaconda dglteam channel)
+# category-encoders>=2.6
